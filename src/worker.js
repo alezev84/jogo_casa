@@ -1,9 +1,13 @@
 'use strict';
 import '../public/regras-cartas.js'; // as mesmas regras usadas no aparelho
 import '../public/regras-arremesso.js';
+import '../public/regras-adedonha.js';
+import { PALAVRAS, PROIBIDAS } from './banco-adedonha.js';
 
 const R = globalThis.RegrasCartas;
 const A = globalThis.RegrasArremesso;
+const D = globalThis.RegrasAdedonha;
+const BANCO_AD = D.adMontarBanco(PALAVRAS, PROIBIDAS);
 const JOGOS_CARTAS = ['maumau', 'pif'];
 
 const COLS = 7;
@@ -85,8 +89,8 @@ export class SalaDO {
   }
 
   salvar() {
-    const { configurado, jogo, maxJogadores, estado, segredo } = this;
-    return this.ctx.storage.put('sala', { configurado, jogo, maxJogadores, estado, segredo });
+    const { configurado, jogo, maxJogadores, estado, segredo, respostas } = this;
+    return this.ctx.storage.put('sala', { configurado, jogo, maxJogadores, estado, segredo, respostas });
   }
 
   aplicarConfigSePreciso(params) {
@@ -174,6 +178,7 @@ export class SalaDO {
       estado: this.estado,
       relogio: this.relogio(),
       jogadoresConectados: this.jogadoresConectados(),
+      ...(this.jogo === 'adedonha' ? { resta: Math.max(0, (this.estado.prazo ?? 0) - Date.now()) } : {}),
       ...extra,
     };
   }
@@ -359,6 +364,7 @@ export class SalaDO {
 
   // O alarme acorda a sala quando o tempo de quem está na vez acaba, mesmo hibernada.
   async alarm() {
+    if (this.jogo === 'adedonha') return this.alarmeAdedonha();
     const e = this.estado;
     if (this.jogo !== 'xadrez' || e.fase !== 'jogando' || !e.tempoMs) return;
     const vez = e.lances.length % 2 ? 'b' : 'w';
@@ -479,6 +485,134 @@ export class SalaDO {
     this.broadcast(this.payloadSala());
   }
 
+  /* ---------- Adedonha: a sala sorteia a letra, guarda as respostas escondidas, abre a votação e conta os pontos ---------- */
+  async tratarMensagemAdedonha(ws, quem, msg) {
+    const erro = mensagem => this.enviar(ws, { tipo: 'erro', mensagem });
+    if (quem < 1 || quem > this.maxJogadores) return erro('Espectadores não alteram o jogo.');
+    const e = this.estado, participa = e.jogadores?.includes(quem);
+
+    if (msg?.tipo === 'ad_iniciar') {
+      if (e.fase === 'escrevendo' || e.fase === 'validando' || e.fase === 'resultado') return;
+      if (e.fase !== 'fim' && quem !== this.anfitriaoAtual()) return erro('Só quem criou a sala pode começar.');
+      const conectados = this.jogadoresConectados();
+      if (conectados.length < 2) return erro('Espere pelo menos mais 1 pessoa entrar na sala.');
+      const pedido = msg.config ?? e.config ?? {};
+      const temas = (Array.isArray(pedido.temas) ? pedido.temas : []).filter((t, i, l) => D.AD_TEMAS[t] && l.indexOf(t) === i);
+      if (temas.length < D.AD.minTemas) return erro(`Escolha pelo menos ${D.AD.minTemas} temas.`);
+      if (!D.adLetrasPossiveis(BANCO_AD, temas).length) return erro('Nenhuma letra serve para todos esses temas. Tire algum tema.');
+      const config = { temas, rodadas: D.AD.rodadasPermitidas.includes(pedido.rodadas) ? pedido.rodadas : 5,
+        tempo: D.AD.temposPermitidosS.includes(pedido.tempo) ? pedido.tempo : 90 };
+      this.estado = { jogo: 'adedonha', fase: 'escrevendo', rodada: (e.rodada || 0), numero: 0, config,
+        jogadores: conectados.map(j => j.jogador), nomes: Object.fromEntries(conectados.map(j => [j.jogador, j.nome])),
+        pontos: Object.fromEntries(conectados.map(j => [j.jogador, 0])), usadas: [] };
+      this.novaRodadaAdedonha();
+    } else if (msg?.tipo === 'ad_lobby') {
+      if (quem !== this.anfitriaoAtual() || (e.fase !== 'fim' && e.fase !== 'lobby')) return;
+      this.estado = { jogo: 'adedonha', fase: 'lobby', rodada: e.rodada || 0, config: e.config };
+      this.respostas = {};
+    } else if (msg?.tipo === 'ad_campo') {
+      if (e.fase !== 'escrevendo' || !participa || msg.rodada !== e.rodada || !e.config.temas.includes(msg.tema)) return;
+      const antes = Object.values(this.respostas[quem] ?? {}).filter(t => D.adNorm(t)).length;
+      (this.respostas[quem] ??= {})[msg.tema] = String(msg.texto ?? '').slice(0, D.AD.maxTexto);
+      const depois = Object.values(this.respostas[quem]).filter(t => D.adNorm(t)).length;
+      e.preenchidos[quem] = depois;
+      await this.salvar();
+      if (antes !== depois) this.broadcast(this.payloadSala());   // só avisa quando muda quantos campos a pessoa já preencheu
+      return;
+    } else if (msg?.tipo === 'ad_stop') {
+      if (e.fase !== 'escrevendo' || !participa || msg.rodada !== e.rodada || e.stopPor) return;
+      if (e.preenchidos[quem] < e.config.temas.length) return erro('Preencha todos os temas para apertar STOP.');
+      e.stopPor = quem;
+      e.prazo = Math.min(e.prazo, Date.now() + D.AD.tempoStopS * 1000);
+      await this.ctx.storage.setAlarm(e.prazo);
+    } else if (msg?.tipo === 'ad_voto') {
+      if (e.fase !== 'validando' || !participa || msg.rodada !== e.rodada) return;
+      const alvo = Number(msg.alvo), chave = `${alvo}|${msg.tema}`;
+      if (alvo === quem || e.janelas[alvo]?.[msg.tema]?.estado !== 'duvidosa') return;
+      const votos = new Set(e.votos[chave] ?? []);
+      msg.rejeita ? votos.add(quem) : votos.delete(quem);
+      e.votos[chave] = [...votos];
+    } else if (msg?.tipo === 'ad_pronto') {
+      if (e.fase !== 'validando' || !participa || msg.rodada !== e.rodada) return;
+      if (!e.prontos.includes(quem)) e.prontos.push(quem);
+      const online = new Set(this.jogadoresConectados().map(j => j.jogador));
+      if (e.jogadores.filter(j => online.has(j)).every(j => e.prontos.includes(j))) this.apurarAdedonha();
+    } else if (msg?.tipo === 'ad_proxima') {
+      if (e.fase !== 'resultado' || !participa || msg.rodada !== e.rodada) return;
+      if (e.ultima) e.fase = 'fim';
+      else this.novaRodadaAdedonha();
+    } else return;
+
+    await this.salvar();
+    this.broadcast(this.payloadSala());
+  }
+
+  novaRodadaAdedonha() {
+    const e = this.estado, letras = D.adLetrasPossiveis(BANCO_AD, e.config.temas, e.usadas);
+    const lista = letras.length ? letras : D.adLetrasPossiveis(BANCO_AD, e.config.temas);   // acabaram as letras: recomeça a lista
+    if (!letras.length) e.usadas = [];
+    const letra = lista[Math.floor(Math.random() * lista.length)];
+    e.usadas.push(letra);
+    Object.assign(e, { fase: 'escrevendo', rodada: e.rodada + 1, numero: e.numero + 1, letra, stopPor: null,
+      preenchidos: Object.fromEntries(e.jogadores.map(j => [j, 0])), janelas: null, votos: {}, prontos: [], resultado: null, ultima: false,
+      prazo: Date.now() + e.config.tempo * 1000 });
+    this.respostas = {};
+    this.ctx.storage.setAlarm(e.prazo);
+  }
+
+  // Fim da escrita: classifica cada palavra. Só as "duvidosas" (fora do banco) precisam de voto.
+  validarAdedonha() {
+    const e = this.estado, janelas = {};
+    let duvidosas = 0;
+    for (const a of e.jogadores) {
+      janelas[a] = {};
+      for (const t of e.config.temas) {
+        const texto = String(this.respostas[a]?.[t] ?? '').trim();
+        const estado = D.adClassificar(texto, t, e.letra, BANCO_AD);
+        if (estado === 'duvidosa') duvidosas++;
+        janelas[a][t] = { texto: estado === 'proibida' ? null : texto, estado };
+      }
+    }
+    Object.assign(e, { janelas, votos: {}, prontos: [], stopPor: e.stopPor });
+    if (!duvidosas) return this.apurarAdedonha();   // nada para votar: vai direto ao resultado
+    e.fase = 'validando';
+    e.prazo = Date.now() + D.AD.tempoValidacaoS * 1000;
+    this.ctx.storage.setAlarm(e.prazo);
+  }
+
+  apurarAdedonha() {
+    const e = this.estado, { temas } = e.config, online = new Set(this.jogadoresConectados().map(j => j.jogador));
+    const entrada = {}, resultado = {};
+    for (const a of e.jogadores) {
+      entrada[a] = {}; resultado[a] = {};
+      for (const t of temas) {
+        const j = e.janelas[a][t], votantes = e.jogadores.filter(b => b !== a && online.has(b));
+        const rejeitos = (e.votos[`${a}|${t}`] ?? []).filter(b => votantes.includes(b)).length;
+        const rejeitada = j.estado === 'duvidosa' && rejeitos * 2 > votantes.length;   // maioria recusa; empate aceita
+        entrada[a][t] = { n: D.adNorm(j.texto), valida: j.estado === 'banco' || (j.estado === 'duvidosa' && !rejeitada), proibida: j.estado === 'proibida' };
+        resultado[a][t] = { texto: j.texto, estado: rejeitada ? 'rejeitada' : j.estado };
+      }
+    }
+    const pontos = D.adPontuar(temas, e.jogadores, entrada);
+    for (const a of e.jogadores) {
+      let soma = 0;
+      for (const t of temas) { resultado[a][t].pontos = pontos[a][t]; soma += pontos[a][t]; }
+      resultado[a].total = soma;
+      e.pontos[a] += soma;
+    }
+    Object.assign(e, { fase: 'resultado', resultado, ultima: e.numero >= e.config.rodadas, prazo: 0 });
+  }
+
+  async alarmeAdedonha() {
+    const e = this.estado;
+    if (e.fase !== 'escrevendo' && e.fase !== 'validando') return;
+    if (Date.now() < e.prazo - 50) return this.ctx.storage.setAlarm(e.prazo);
+    if (e.fase === 'escrevendo') this.validarAdedonha();
+    else this.apurarAdedonha();
+    await this.salvar();
+    this.broadcast(this.payloadSala());
+  }
+
   /* ---------- Arremesso 1x1: a sala sorteia mundo e vento, calcula cada voo e guarda o placar ---------- */
   novoRoundArremesso(e, comeca) {
     const nomes = Object.keys(A.ARR_CENARIOS);
@@ -591,6 +725,8 @@ export class SalaDO {
     if (this.jogo === 'xadrez') return this.tratarMensagemXadrez(ws, quem, msg);
 
     if (this.jogo === 'arremesso') return this.tratarMensagemArremesso(ws, quem, msg);
+
+    if (this.jogo === 'adedonha') return this.tratarMensagemAdedonha(ws, quem, msg);
 
     if (JOGOS_CORRIDA.includes(this.jogo)) return this.tratarMensagemCorrida(ws, quem, msg);
 
