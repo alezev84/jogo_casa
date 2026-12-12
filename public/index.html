@@ -338,6 +338,10 @@ button.naipe-carta:disabled{cursor:default;background:#e4e0ea}
     <div id="quiz-fim" class="pilha hidden"><div id="quiz-resultado" role="status"></div><button type="button" id="quiz-outra">🔄 Jogar de novo</button></div>
   </section>
 
+  <section id="jogo-adedonha" class="pilha hidden" aria-label="Adedonha">
+    <div id="ad-painel" class="pilha"></div>
+  </section>
+
   <section id="jogo-xadrez" class="pilha hidden">
     <div id="xad-ajustes"></div>
     <div id="xad-online" class="pilha corrida hidden"></div>
@@ -433,6 +437,32 @@ button.naipe-carta:disabled{cursor:default;background:#e4e0ea}
 #jogo-xadrez,#jogo-maumau,#jogo-pif{--largura:34rem}
 #jogo-naval{--largura:30rem}
 #jogo-arremesso{--largura:40rem}
+#jogo-adedonha{--largura:64rem}
+.jogo:has(#jogo-adedonha:not(.hidden)){max-width:72rem}
+body:has(#tela-jogos:not(.hidden) #jogo-adedonha:not(.hidden)) :is(h1,.trocar-perfil,.nav){display:none}
+.ad-bloco{display:grid;gap:var(--e2)}
+.ad-topo{display:flex;justify-content:space-between;align-items:center;gap:var(--e2)}
+.ad-letra{font-size:3.5rem;line-height:1;color:var(--destaque)}
+.ad-form{display:grid;gap:var(--e2);grid-template-columns:repeat(auto-fit,minmax(15rem,1fr))}
+.ad-campo{display:grid;gap:.25rem;text-align:left;font-weight:600}
+.ad-campo input,.ad-bloco input[maxlength="8"]{font:600 1rem Fredoka,system-ui,sans-serif;min-height:var(--toque);padding:0 var(--e2);border:2px solid var(--borda);border-radius:var(--raio);background:var(--cartao);color:var(--texto)}
+.ad-stop{min-height:3.5rem;font-size:1.25rem;background:var(--destaque);color:var(--sobre-destaque)}
+.ad-stop:disabled{opacity:.5}
+.ad-aviso{margin:0;font-weight:600}
+.ad-outros{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;justify-content:center;gap:var(--e1)}
+.ad-outros li{background:var(--cartao);border-radius:var(--raio);padding:.25rem var(--e2)}
+.ad-janelas{display:grid;gap:var(--e2);grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));align-items:start}
+.ad-janela{background:var(--cartao);border-radius:var(--raio);padding:var(--e2);text-align:left}
+.ad-janela h3{margin:0 0 var(--e1)}
+.ad-janela ul{list-style:none;padding:0;margin:0;display:grid;gap:.25rem}
+.ad-janela li{display:flex;align-items:center;gap:var(--e1);min-height:var(--toque)}
+.ad-rot{flex:0 0 7rem;font-size:.875rem}
+.ad-palavra{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:600}
+.ad-votar[aria-pressed="true"]{background:var(--destaque);color:var(--sobre-destaque)}
+.ad-temas{display:grid;gap:var(--e1);grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));border:0;padding:0;text-align:left}
+.ad-tema{display:flex;align-items:center;gap:var(--e1);min-height:var(--toque)}
+.ad-tema input{width:1.5rem;height:1.5rem}
+.ad-ranking{text-align:left;display:grid;gap:.25rem;list-style:none;padding:0}
 /* Arremesso */
 #arr-placar{grid-template-columns:repeat(2,minmax(0,1fr));margin:0}
 #arr-placar li{justify-content:center}
@@ -509,6 +539,8 @@ button.naipe-carta:disabled{cursor:default;background:#e4e0ea}
 <script src="regras-arremesso.js"></script>
 <script src="arremesso.js"></script>
 <script src="arremesso-online.js"></script>
+<script src="regras-adedonha.js"></script>
+<script src="adedonha.js"></script>
 <script src="quarto.js"></script>
 <script src="perfis.js"></script>
 </body>
